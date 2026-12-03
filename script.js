@@ -359,7 +359,19 @@ function handleRushSpin10() {
 }
 
 // 当たりか最終決戦まで一気に回す
+// RUSHは回数の区切りがないので、当たるまで同じ速さ（120回転を3秒）で回転数を数え上げる
+function handleRushFast() {
+  runFastSkip({
+    remaining: () => game.session.cycleSpins,
+    stopAt: null,
+    spinMs: FAST_SKIP_FULL_MS / 120,
+    spin: () => runRushSpin({ silent: true }),
+    toIdle: () => setState('rush_idle'),
+  });
+}
+
 function handleRushSkip() {
+  if (fastSkipping) return;
   while (!runRushSpin({ silent: true })) { /* 外れは飛ばす */ }
 }
 
@@ -458,7 +470,17 @@ function handleKomaSpin10() {
 }
 
 // 当たりか、残り10回まで一気に回す
+function handleKomaFast() {
+  runFastSkip({
+    remaining: () => game.komaRemaining,
+    stMax: KOMA_SPINS,
+    spin: () => runKomaSpin({ silent: true }),
+    toIdle: () => setState('koma_idle'),
+  });
+}
+
 function handleKomaSkip() {
+  if (fastSkipping) return;
   for (;;) {
     if (runKomaSpin({ silent: true })) return;
     if (game.komaRemaining <= 10) {
@@ -778,12 +800,13 @@ function rushIdleScreen() {
     <p class="yodel-label">ヨーデルSONIC怪闘</p>
     <p class="chain-label">${game.session.hits}連チャン中</p>
     <p class="rush-sub">獲得出玉 <span>${game.session.nominalBalls.toLocaleString()}</span> 個</p>
-    <p class="rush-spins">${game.session.cycleSpins}回転</p>
-    <div class="rush-spin-btns">
-      <button class="btn-rush-spin" onclick="handleRushSpin()">1回転</button>
-      <button class="btn-rush-spin" onclick="handleRushSpin10()">10回転</button>
-      <button class="btn-rush-spin skip" onclick="handleRushSkip()">スキップ</button>
-    </div>
+    <p class="rush-spins"><span id="st-remaining-num">${game.session.cycleSpins}</span>回転</p>
+    <div class="rush-spin-btns grid4">
+          <button class="btn-rush-spin" onclick="handleRushSpin()">1回転</button>
+          <button class="btn-rush-spin skip" ${false ? 'disabled' : 'onclick="handleRushFast()"'}>高速消化</button>
+          <button class="btn-rush-spin" onclick="handleRushSpin10()">10回転</button>
+          <button class="btn-rush-spin skip" onclick="handleRushSkip()">スキップ</button>
+        </div>
     <p class="prob-hint">${P_RUSH_DISPLAY}</p>
     <button class="btn-taiten" onclick="handleTaiten()">退店する</button>
   </div>`;
@@ -795,12 +818,13 @@ function komaIdleScreen() {
   return `<div class="screen">
     <p class="koma-label">コマチャレンジ</p>
     ${chain}
-    <p class="rush-sub">時短残り <span>${game.komaRemaining}</span> 回</p>
-    <div class="rush-spin-btns">
-      <button class="btn-rush-spin" onclick="handleKomaSpin()">1回転</button>
-      <button class="btn-rush-spin" onclick="handleKomaSpin10()">10回転</button>
-      <button class="btn-rush-spin skip" ${skipDisabled ? 'disabled' : 'onclick="handleKomaSkip()"'}>スキップ</button>
-    </div>
+    <p class="rush-sub">時短残り <span id="st-remaining-num">${game.komaRemaining}</span> 回</p>
+    <div class="rush-spin-btns grid4">
+          <button class="btn-rush-spin" onclick="handleKomaSpin()">1回転</button>
+          <button class="btn-rush-spin skip" ${skipDisabled ? 'disabled' : 'onclick="handleKomaFast()"'}>高速消化</button>
+          <button class="btn-rush-spin" onclick="handleKomaSpin10()">10回転</button>
+          <button class="btn-rush-spin skip" ${skipDisabled ? 'disabled' : 'onclick="handleKomaSkip()"'}>スキップ</button>
+        </div>
     <p class="prob-hint">大当たり確率 ${P_KOMA_DISPLAY}</p>
     <button class="btn-taiten" onclick="handleTaiten()">退店する</button>
   </div>`;
@@ -1145,3 +1169,34 @@ function renderLog() {
 }
 
 render();
+
+// ---- 高速消化：1回ずつ自動で高速消化（STの最初から残り10回までがちょうど3秒の速さ）----
+// 残り回数は1回ずつ減っていく見た目。途中で当たれば当たり画面へ
+const FAST_SKIP_STOP_AT = 10;
+const FAST_SKIP_FULL_MS = 3000;
+let fastSkipping = false;
+// o = { remaining: () => 残り回数, stMax: ST回数, spin: () => 画面が変わったら true, toIdle: () => void,
+//       stopAt: 止める残り回数（null なら止めない。既定 10）, spinMs: 1回あたりのミリ秒（省略時は stMax から計算） }
+function runFastSkip(o) {
+  const stopAt = o.stopAt === undefined ? FAST_SKIP_STOP_AT : o.stopAt;
+  if (fastSkipping || (stopAt !== null && o.remaining() <= stopAt)) return;
+  fastSkipping = true;
+  const spinMs = o.spinMs || FAST_SKIP_FULL_MS / (o.stMax - (stopAt || 0));
+  const screen = document.querySelector('#main-screen .screen');
+  if (screen) screen.classList.add('fast-skipping');
+  document.querySelectorAll('#main-screen button').forEach((b) => { b.disabled = true; });
+  const numEl = document.getElementById('st-remaining-num');
+  const start = performance.now();
+  let done = 0;
+  const tick = (now) => {
+    const due = Math.floor((now - start) / spinMs) + 1;
+    while (done < due) {
+      done++;
+      if (o.spin()) { fastSkipping = false; return; }
+      if (numEl) numEl.textContent = o.remaining();
+      if (stopAt !== null && o.remaining() <= stopAt) { fastSkipping = false; o.toIdle(); return; }
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
