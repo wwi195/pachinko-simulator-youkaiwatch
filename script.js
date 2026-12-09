@@ -106,6 +106,10 @@ function handleFlashChange(value) {
 
 // ---- 球数・投資（等価：1000円=250玉） ----
 
+function isCompleteBlockingPlay() {
+  return Complete.completed && !Complete.ignored;
+}
+
 function consumeSpinCost() {
   const cost = calcSpinCost(game.spinRate);
   if (game.mochiDama >= cost) {
@@ -118,6 +122,7 @@ function consumeSpinCost() {
     game.mochiDama = units * perThousand - shortfall;
   }
   recordSlump();
+  Complete.update();
 }
 
 function addBalls(n) {
@@ -148,6 +153,7 @@ function checkEigyoAlert() {
 
 // 1回転処理。フラッシュが出たら true を返す（外れは何も起きず回転数だけ進む）
 function runNormalSpin() {
+  if (isCompleteBlockingPlay()) return true;
   game.totalSpins++;
   game.currentSpins++;
   consumeSpinCost();
@@ -177,11 +183,13 @@ function runNormalSpin() {
 }
 
 function handleStart() {
+  if (isCompleteBlockingPlay()) return;
   if (checkEigyoAlert()) return;
   if (!runNormalSpin()) setState('normal_idle');
 }
 
 function autoSpin(count) {
+  if (isCompleteBlockingPlay()) return;
   for (let i = 0; i < count; i++) {
     if (checkEigyoAlert()) return;
     if (runNormalSpin()) return;
@@ -286,6 +294,7 @@ const RUSH_HIT_LABELS = {
 
 // 1回転処理。画面遷移が起きたら true を返す
 function runRushSpin(opts = {}) {
+  if (isCompleteBlockingPlay()) return true;
   game.rushAllStats.totalSpins++;
   game.session.cycleSpins++;
   const outcome = spinRush();
@@ -436,6 +445,7 @@ function enterKoma() {
 
 // 1回転処理。画面遷移が起きたら true を返す
 function runKomaSpin(opts = {}) {
+  if (isCompleteBlockingPlay()) return true;
   game.komaRemaining--;
   game.session.cycleSpins++;
   if (spinKoma() === 'hit') {
@@ -532,6 +542,7 @@ function handleTaiten() {
 }
 
 function resetGame() {
+  Complete.reset();
   Object.assign(game, {
     state: 'normal_idle',
     mode: 'normal',
@@ -669,6 +680,7 @@ function render() {
   renderRushStats();
   renderHitGraph();
   renderSlumpGraph();
+  Complete.update();
 }
 
 function handleToggleDetails() {
@@ -1178,6 +1190,7 @@ let fastSkipping = false;
 // o = { remaining: () => 残り回数, stMax: ST回数, spin: () => 画面が変わったら true, toIdle: () => void,
 //       stopAt: 止める残り回数（null なら止めない。既定 10）, spinMs: 1回あたりのミリ秒（省略時は stMax から計算） }
 function runFastSkip(o) {
+  if (isCompleteBlockingPlay()) return;
   const stopAt = o.stopAt === undefined ? FAST_SKIP_STOP_AT : o.stopAt;
   if (fastSkipping || (stopAt !== null && o.remaining() <= stopAt)) return;
   fastSkipping = true;
@@ -1189,10 +1202,15 @@ function runFastSkip(o) {
   const start = performance.now();
   let done = 0;
   const tick = (now) => {
+    if (isCompleteBlockingPlay()) {
+      fastSkipping = false;
+      render();
+      return;
+    }
     const due = Math.floor((now - start) / spinMs) + 1;
     while (done < due) {
       done++;
-      if (o.spin()) { fastSkipping = false; return; }
+      if (o.spin() || isCompleteBlockingPlay()) { fastSkipping = false; return; }
       if (numEl) numEl.textContent = o.remaining();
       if (stopAt !== null && o.remaining() <= stopAt) { fastSkipping = false; o.toIdle(); return; }
     }
@@ -1200,3 +1218,17 @@ function runFastSkip(o) {
   };
   requestAnimationFrame(tick);
 }
+
+Complete.setup({
+  getDiff: () => game.mochiDama - game.toushi / YEN_PER_BALL,
+  onResult: handleTaiten,
+  onRestart: resetGame,
+  adjust: n => {
+    const last = game.slump.at(-1);
+    // 再描画の直前に記録した調整前の差玉を取り除く。
+    if (last?.x === game.totalSpins && last.y === currentDiffBalls()) game.slump.pop();
+    game.mochiDama -= n;
+    if (game.session) game.session.actualBalls -= n;
+    render();
+  },
+});
